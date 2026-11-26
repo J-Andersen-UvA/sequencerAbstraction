@@ -65,6 +65,12 @@ public:
         bool bResetControls
     );
 
+    UFUNCTION(BlueprintCallable, Category = "SequencerAbstraction|Bake", meta = (DisplayName = "BakeCurrentFrame"))
+    static bool bakeCurrentFrame(
+        const FGuid& bindingId,
+        FString& errorMessage
+    );
+
 private:
 
 };

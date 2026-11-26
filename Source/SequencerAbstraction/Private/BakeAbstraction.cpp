@@ -9,6 +9,8 @@
 
 #include "ISequencer.h"
 #include "ILevelSequenceEditorToolkit.h"
+#include "TrackEditors/CommonAnimationTrackEditor.h"
+#include "Tracks/MovieSceneSkeletalAnimationTrack.h"
 #include "LevelSequenceEditorBlueprintLibrary.h"
 #include "MVVM/SectionModelStorageExtension.h"
 #include "MVVM/Selection/Selection.h"
@@ -69,6 +71,45 @@
 #include "GameFramework/Actor.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "UObject/UnrealType.h"
+
+namespace
+{
+class FCurrentFrameAnimationTrackEditor final : public UE::Sequencer::FCommonAnimationTrackEditor
+{
+public:
+    explicit FCurrentFrameAnimationTrackEditor(const TSharedRef<ISequencer>& sequencer)
+        : FCommonAnimationTrackEditor(sequencer)
+    {
+    }
+
+    void openBakeDialog(
+        USkeletalMeshComponent* skeletalMeshComponent,
+        USkeleton* skeleton,
+        const FGuid& bindingId,
+        const FFrameNumber currentFrame,
+        const FFrameRate displayRate)
+    {
+        AnimSeqExportOption->ResetToDefault();
+        AnimSeqExportOption->bUseCustomTimeRange = true;
+        AnimSeqExportOption->CustomStartFrame = currentFrame;
+        AnimSeqExportOption->CustomEndFrame = currentFrame;
+        AnimSeqExportOption->CustomDisplayRate = displayRate;
+
+        HandleCreateAnimationSequence(skeletalMeshComponent, skeleton, bindingId, false);
+    }
+
+protected:
+    virtual bool SupportsType(TSubclassOf<UMovieSceneTrack> trackClass) const override
+    {
+        return trackClass == UMovieSceneSkeletalAnimationTrack::StaticClass();
+    }
+
+    virtual TSubclassOf<UMovieSceneCommonAnimationTrack> GetTrackClass() const override
+    {
+        return UMovieSceneSkeletalAnimationTrack::StaticClass();
+    }
+};
+}
 
 static TSharedPtr<ISequencer> GetOpenSequencerForSequence(ULevelSequence* Sequence)
 {
@@ -140,6 +181,69 @@ bool UBakeAbstraction::BakeBindingToControlRig(
     return true;
 #else
 	UE_LOG(LogTemp, Warning, TEXT("Only usable in the editor."));
+    return false;
+#endif
+}
+
+bool UBakeAbstraction::bakeCurrentFrame(
+    const FGuid& bindingId,
+    FString& errorMessage)
+{
+#if WITH_EDITOR
+    errorMessage.Empty();
+
+    if (!bindingId.IsValid())
+    {
+        errorMessage = TEXT("Binding ID is invalid.");
+        return false;
+    }
+
+    ULevelSequence* levelSequence = USequencerAbstractionBPLibrary::GetCurrentOpenedLevelSequence();
+    if (!levelSequence)
+    {
+        errorMessage = TEXT("No Level Sequence is currently open.");
+        return false;
+    }
+
+    TSharedPtr<ISequencer> sequencer = GetOpenSequencerForSequence(levelSequence);
+    if (!sequencer.IsValid())
+    {
+        errorMessage = TEXT("Could not access the open Sequencer.");
+        return false;
+    }
+
+    USkeletalMeshComponent* skeletalMeshComponent =
+        UE::Sequencer::FCommonAnimationTrackEditor::AcquireSkeletalMeshFromObjectGuid(bindingId, sequencer);
+    USkeleton* skeleton =
+        UE::Sequencer::FCommonAnimationTrackEditor::AcquireSkeletonFromObjectGuid(bindingId, sequencer);
+
+    if (!skeletalMeshComponent || !skeleton)
+    {
+        errorMessage = TEXT("The binding does not resolve to a skeletal mesh component with a skeleton.");
+        return false;
+    }
+
+    const FFrameRate displayRate = sequencer->GetFocusedDisplayRate();
+    if (!displayRate.IsValid())
+    {
+        errorMessage = TEXT("The open Sequencer has an invalid display rate.");
+        return false;
+    }
+
+    const FFrameNumber currentFrame = sequencer->GetLocalTime().ConvertTo(displayRate).RoundToFrame();
+
+    TSharedRef<FCurrentFrameAnimationTrackEditor> trackEditor =
+        MakeShared<FCurrentFrameAnimationTrackEditor>(sequencer.ToSharedRef());
+    trackEditor->openBakeDialog(
+        skeletalMeshComponent,
+        skeleton,
+        bindingId,
+        currentFrame,
+        displayRate);
+
+    return true;
+#else
+    errorMessage = TEXT("BakeCurrentFrame is editor-only.");
     return false;
 #endif
 }
